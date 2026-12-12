@@ -1,0 +1,15 @@
+[Unit]
+Description=agenda api — calendar extras (birthdays + one-offs) for the dashboard
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/agenda
+Environment=AGENDA_PORT=8009
+EnvironmentFile=/home/ubuntu/agenda/.env
+ExecStart=/usr/bin/python3 /home/ubuntu/agenda/app.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

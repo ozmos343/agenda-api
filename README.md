@@ -2,7 +2,7 @@
 
 live: `https://api.casuconsulto.click/agenda` — ec2 box, stdlib
 python, systemd `agenda.service`, caddy `handle /agenda*`, backend
-127.0.0.1:8009. same host pattern as cads (:8006), tasks (:8005).
+127.0.0.1:8012. same host pattern as cads (:8006), tasks (:8005).
 built dec 12, 2026.
 
 ## why

@@ -5,7 +5,7 @@ After=network.target
 [Service]
 User=ubuntu
 WorkingDirectory=/home/ubuntu/agenda
-Environment=AGENDA_PORT=8009
+Environment=AGENDA_PORT=8012
 EnvironmentFile=/home/ubuntu/agenda/.env
 ExecStart=/usr/bin/python3 /home/ubuntu/agenda/app.py
 Restart=always

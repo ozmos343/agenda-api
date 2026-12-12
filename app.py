@@ -28,7 +28,7 @@ endpoints (mounted under /agenda on api.casuconsulto.click):
                             while no refresh token is stored and a
                             fresh state file from provision.py exists
 
-env: AGENDA_PORT (8009), AGENDA_READ_TOKEN, GOOGLE_CLIENT_ID,
+env: AGENDA_PORT (8012), AGENDA_READ_TOKEN, GOOGLE_CLIENT_ID,
 GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (optional; the token file
 AGENDA_TOKEN_FILE, default ./data/google-refresh-token, is where the
 oauth callback stores it and takes precedence).
@@ -349,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(os.environ.get("AGENDA_PORT", "8009"))
+    port = int(os.environ.get("AGENDA_PORT", "8012"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"agenda api on 127.0.0.1:{port} "
           f"(provisioned={provisioned()})", flush=True)

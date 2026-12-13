@@ -1,4 +1,6 @@
-# agenda-api — calendar extras for the dashboard
+# agenda-api — google calendar events for the dashboard
+
+dec 13, 2026 (oz): calendar is canonical for events. `GET /agenda/events.json` (bearer) serves all events incl. recurring instances + location, 21-day window, fields {date,time,endTime,title,location,kind,recurring} only. extras.json remains as back-compat subset. dashboard renders today/upcoming + bus plan from events; hand-maintained standing schedule is stale fallback only.
 
 live: `https://api.casuconsulto.click/agenda` — ec2 box, stdlib
 python, systemd `agenda.service`, caddy `handle /agenda*`, backend

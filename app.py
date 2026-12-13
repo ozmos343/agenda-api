@@ -47,14 +47,15 @@ from zoneinfo import ZoneInfo
 
 BASE = "/agenda"
 CENTRAL = ZoneInfo("America/Chicago")
-WINDOW_DAYS = 8  # today + next 7
+WINDOW_DAYS = 8  # extras: today + next 7
+EVENTS_WINDOW_DAYS = 21  # events: today + next 20 (calendar canonical)
 CACHE_TTL_S = 15 * 60
 STATE_MAX_AGE_S = 30 * 60
 REDIRECT_URI = "https://api.casuconsulto.click/agenda/oauth/callback"
 SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 BIRTHDAY = re.compile(r"birthday", re.I)
 
-_cache = {"at": 0.0, "extras": None, "fetched_at": None}
+_cache = {"at": 0.0, "extras": None, "events": None, "fetched_at": None}
 
 
 def _data_dir():
@@ -94,17 +95,18 @@ def provisioned():
 
 # ---- shaping (pure; tests pin this) ---------------------------------------
 
-def shape_extras(calendars_events, now=None):
-    """Google events (list of per-calendar item lists) -> extras.
+def shape_events(calendars_events, now=None, days=EVENTS_WINDOW_DAYS):
+    """Google events -> all events in window, recurring instances kept.
 
-    Keeps all-day events and non-recurring timed events; drops
-    cancelled and recurring timed events. Emits only
-    {date, time, title, detail, kind} — detail is "Birthday" or "".
-    Dedupes identical date+time+title across calendars.
+    Dec 13, 2026 (oz): calendar is canonical for events — standing
+    schedule seeded as recurring events, dashboard renders from this.
+    Emits only {date, time, endTime, title, location, kind, recurring}
+    — no descriptions, attendees, or event ids. Location is included
+    (bus-plan + /view title/time/location discipline).
     """
     now = now or datetime.now(CENTRAL)
     today = now.astimezone(CENTRAL).date()
-    last = today + timedelta(days=WINDOW_DAYS - 1)
+    last = today + timedelta(days=days - 1)
     seen = set()
     out = []
     for items in calendars_events:
@@ -115,16 +117,16 @@ def shape_extras(calendars_events, now=None):
             if not title:
                 continue
             start = ev.get("start") or {}
+            end = ev.get("end") or {}
+            recurring = bool(ev.get("recurringEventId"))
             if start.get("date"):  # all-day
                 try:
                     day = datetime.strptime(start["date"], "%Y-%m-%d").date()
                 except ValueError:
                     continue
-                when, kind = "All day", ("birthday" if BIRTHDAY.search(title)
-                                         else "allday")
+                when, end_when = "All day", ""
+                kind = "birthday" if BIRTHDAY.search(title) else "allday"
             elif start.get("dateTime"):
-                if ev.get("recurringEventId"):
-                    continue  # standing schedule is computed dashboard-side
                 try:
                     dt = datetime.fromisoformat(
                         start["dateTime"].replace("Z", "+00:00"))
@@ -132,7 +134,16 @@ def shape_extras(calendars_events, now=None):
                     continue
                 dt = dt.astimezone(CENTRAL)
                 day, when = dt.date(), dt.strftime("%H:%M")
-                kind = "birthday" if BIRTHDAY.search(title) else "oneoff"
+                end_when = ""
+                if end.get("dateTime"):
+                    try:
+                        end_when = datetime.fromisoformat(
+                            end["dateTime"].replace("Z", "+00:00")
+                        ).astimezone(CENTRAL).strftime("%H:%M")
+                    except ValueError:
+                        pass
+                kind = "birthday" if BIRTHDAY.search(title) else (
+                    "recurring" if recurring else "oneoff")
             else:
                 continue
             if not (today <= day <= last):
@@ -141,11 +152,31 @@ def shape_extras(calendars_events, now=None):
             if key in seen:
                 continue
             seen.add(key)
-            out.append({"date": day.isoformat(), "time": when, "title": title,
-                        "detail": "Birthday" if kind == "birthday" else "",
-                        "kind": kind})
+            out.append({"date": day.isoformat(), "time": when,
+                        "endTime": end_when, "title": title,
+                        "location": (ev.get("location") or "").strip()[:200],
+                        "kind": kind, "recurring": recurring})
     out.sort(key=lambda e: (e["date"], e["time"] != "All day", e["time"],
                             e["title"].lower()))
+    return out[:200]
+
+
+def shape_extras(calendars_events, now=None):
+    """Back-compat extras: all-day + non-recurring timed, 8-day window,
+    title/time only (location/endTime/recurring stripped)."""
+    now = now or datetime.now(CENTRAL)
+    today = now.astimezone(CENTRAL).date()
+    last = today + timedelta(days=WINDOW_DAYS - 1)
+    out = []
+    for e in shape_events(calendars_events, now, days=WINDOW_DAYS):
+        if e["kind"] == "recurring":
+            continue
+        if not (today.isoformat() <= e["date"] <= last.isoformat()):
+            continue
+        out.append({"date": e["date"], "time": e["time"],
+                    "title": e["title"],
+                    "detail": "Birthday" if e["kind"] == "birthday" else "",
+                    "kind": e["kind"]})
     return out[:50]
 
 
@@ -173,8 +204,8 @@ def exchange_code(code):
                                "application/x-www-form-urlencoded"})
 
 
-def fetch_google_extras(now=None):
-    """Refresh -> calendarList -> events per calendar -> shaped extras."""
+def fetch_google_events(now=None):
+    """Refresh -> calendarList -> events per calendar -> shaped events."""
     now = now or datetime.now(CENTRAL)
     body = urllib.parse.urlencode({
         "client_id": os.environ["GOOGLE_CLIENT_ID"],
@@ -192,7 +223,7 @@ def fetch_google_extras(now=None):
     start = datetime(now.year, now.month, now.day, tzinfo=CENTRAL)
     params_base = {
         "timeMin": start.astimezone(timezone.utc).isoformat(),
-        "timeMax": (start + timedelta(days=WINDOW_DAYS))
+        "timeMax": (start + timedelta(days=EVENTS_WINDOW_DAYS))
                    .astimezone(timezone.utc).isoformat(),
         "singleEvents": "true", "orderBy": "startTime", "maxResults": "100",
     }
@@ -208,37 +239,85 @@ def fetch_google_extras(now=None):
             per_calendar.append(_http_json(url, headers=auth).get("items", []))
         except Exception:
             continue  # one unreadable calendar must not sink the rest
-    return shape_extras(per_calendar, now)
+    return shape_events(per_calendar, now)
 
 
-def extras_payload(now=None, fetch=None):
-    """The /extras.json body. Honest stale/empty until provisioned."""
+def _extras_from_events(events, now):
+    today = now.astimezone(CENTRAL).date()
+    last = (today + timedelta(days=WINDOW_DAYS - 1)).isoformat()
+    return [{"date": e["date"], "time": e["time"], "title": e["title"],
+             "detail": "Birthday" if e["kind"] == "birthday" else "",
+             "kind": e["kind"]}
+            for e in events
+            if e["kind"] != "recurring" and e["date"] <= last][:50]
+
+
+def events_payload(now=None, fetch=None):
+    """The /events.json body. Honest stale/empty until provisioned."""
     now = now or datetime.now(CENTRAL)
     fetched_at = datetime.now(timezone.utc).isoformat()
+    base = {"windowDays": EVENTS_WINDOW_DAYS}
     if not provisioned():
         return {"live": False, "stale": True,
                 "reason": "google oauth not provisioned",
-                "fetchedAt": fetched_at, "windowDays": WINDOW_DAYS,
-                "extras": []}
-    if _cache["extras"] is not None and time.time() - _cache["at"] < CACHE_TTL_S:
-        return {"live": True, "stale": False, "fetchedAt": _cache["fetched_at"],
-                "windowDays": WINDOW_DAYS, "extras": _cache["extras"]}
+                "fetchedAt": fetched_at, **base, "events": []}
+    if _cache["events"] is not None and time.time() - _cache["at"] < CACHE_TTL_S:
+        return {"live": True, "stale": False,
+                "fetchedAt": _cache["fetched_at"], **base,
+                "events": _cache["events"]}
     try:
-        extras = (fetch or fetch_google_extras)(now)
+        events = (fetch or fetch_google_events)(now)
     except Exception as e:  # class only in reason; never upstream body
-        if _cache["extras"] is not None:
+        if _cache["events"] is not None:
             return {"live": False, "stale": True,
                     "reason": f"google fetch failed ({type(e).__name__}); "
                               "serving last good",
-                    "fetchedAt": _cache["fetched_at"],
-                    "windowDays": WINDOW_DAYS, "extras": _cache["extras"]}
+                    "fetchedAt": _cache["fetched_at"], **base,
+                    "events": _cache["events"]}
         return {"live": False, "stale": True,
                 "reason": f"google fetch failed ({type(e).__name__})",
-                "fetchedAt": fetched_at, "windowDays": WINDOW_DAYS,
-                "extras": []}
-    _cache.update(at=time.time(), extras=extras, fetched_at=fetched_at)
+                "fetchedAt": fetched_at, **base, "events": []}
+    _cache.update(at=time.time(), events=events,
+                  extras=_extras_from_events(events, now),
+                  fetched_at=fetched_at)
     return {"live": True, "stale": False, "fetchedAt": fetched_at,
-            "windowDays": WINDOW_DAYS, "extras": extras}
+            **base, "events": events}
+
+
+def extras_payload(now=None, fetch=None):
+    """The /extras.json body (back-compat subset of events)."""
+    now = now or datetime.now(CENTRAL)
+    if fetch is not None:  # tests inject an extras-shaped fetch
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        if not provisioned():
+            return {"live": False, "stale": True,
+                    "reason": "google oauth not provisioned",
+                    "fetchedAt": fetched_at, "windowDays": WINDOW_DAYS,
+                    "extras": []}
+        try:
+            extras = fetch(now)
+        except Exception as e:
+            if _cache["extras"] is not None:
+                return {"live": False, "stale": True,
+                        "reason": f"google fetch failed ({type(e).__name__}); "
+                                  "serving last good",
+                        "fetchedAt": _cache["fetched_at"],
+                        "windowDays": WINDOW_DAYS,
+                        "extras": _cache["extras"]}
+            return {"live": False, "stale": True,
+                    "reason": f"google fetch failed ({type(e).__name__})",
+                    "fetchedAt": fetched_at, "windowDays": WINDOW_DAYS,
+                    "extras": []}
+        _cache.update(at=time.time(), extras=extras, fetched_at=fetched_at)
+        return {"live": True, "stale": False, "fetchedAt": fetched_at,
+                "windowDays": WINDOW_DAYS, "extras": extras}
+    body = events_payload(now)
+    extras = _extras_from_events(body["events"], now) if body["events"] \
+        else (_cache["extras"] or [])
+    return {"live": body["live"], "stale": body["stale"],
+            **({"reason": body["reason"]} if "reason" in body else {}),
+            "fetchedAt": body["fetchedAt"], "windowDays": WINDOW_DAYS,
+            "extras": extras}
 
 
 # ---- oauth callback (one-shot) ---------------------------------------------
@@ -279,7 +358,7 @@ def handle_callback(query, exchange=None):
         os.unlink(state_file())
     except OSError:
         pass
-    _cache.update(at=0.0, extras=None, fetched_at=None)
+    _cache.update(at=0.0, extras=None, events=None, fetched_at=None)
     return 200, "agenda oauth provisioned. you can close this tab."
 
 
@@ -318,6 +397,10 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True, "service": "agenda",
                 "oauthClientConfigured": client_configured(),
                 "googleProvisioned": provisioned()})
+        if path == f"{BASE}/events.json":
+            if not self._authorized():
+                return self._send(401, {"ok": False, "error": "unauthorized"})
+            return self._send(200, {"ok": True, **events_payload()})
         if path == f"{BASE}/extras.json":
             if not self._authorized():
                 return self._send(401, {"ok": False, "error": "unauthorized"})
@@ -341,6 +424,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {
                 "service": "agenda",
                 "endpoints": ["GET /agenda/health",
+                              "GET /agenda/events.json (bearer)",
                               "GET /agenda/extras.json (bearer)"],
                 "googleProvisioned": provisioned()})
         return self._send(404, {"ok": False, "error": "not found"})

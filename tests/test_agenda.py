@@ -161,3 +161,42 @@ class HttpTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EventsTest(unittest.TestCase):
+    def test_recurring_location_end_kept_private_fields_dropped(self):
+        events = [[
+            {"summary": "IOP", "recurringEventId": "abc",
+             "start": {"dateTime": "2026-12-14T18:00:00-06:00"},
+             "end": {"dateTime": "2026-12-14T21:00:00-06:00"},
+             "location": "Recovery Unplugged, 5419 S Congress Ave",
+             "description": "nope", "attendees": [{"email": "x@y.z"}],
+             "id": "evt1"},
+            {"summary": "Bridge Clinic", "status": "confirmed",
+             "start": {"dateTime": "2026-12-28T11:00:00-06:00"},
+             "end": {"dateTime": "2026-12-28T12:00:00-06:00"}},
+            {"summary": "Too far", "start": {"date": "2027-01-20"}},
+        ]]
+        out = app.shape_events(events, SAT)
+        self.assertEqual([e["title"] for e in out], ["IOP", "Bridge Clinic"])
+        iop = out[0]
+        self.assertEqual((iop["time"], iop["endTime"], iop["kind"],
+                          iop["recurring"]),
+                         ("18:00", "21:00", "recurring", True))
+        self.assertIn("5419 S Congress", iop["location"])
+        for e in out:
+            self.assertEqual(set(e), {"date", "time", "endTime", "title",
+                                      "location", "kind", "recurring"})
+
+    def test_events_payload_honest_unprovisioned(self):
+        import tempfile as tf
+        with tf.TemporaryDirectory() as tmp:
+            os.environ["AGENDA_TOKEN_FILE"] = os.path.join(tmp, "tok")
+            for k in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
+                      "GOOGLE_REFRESH_TOKEN"):
+                os.environ.pop(k, None)
+            app._cache.update(at=0.0, extras=None, events=None,
+                              fetched_at=None)
+            body = app.events_payload(SAT)
+            self.assertEqual((body["live"], body["stale"], body["events"]),
+                             (False, True, []))
